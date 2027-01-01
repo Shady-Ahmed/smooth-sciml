@@ -185,14 +185,15 @@ def loss_low(model, data_low):
     return optax.losses.l2_loss(pred_v, v).mean() #L2 loss
 
 # High-fidelity loss: physics-informed composite enforcing IC, periodic BC, and PDE residual
+W_IC, W_BC, W_RES = 20, 1, 10 #weights of the IC, BC, and PDE residual loss terms
+
 @eqx.filter_jit  # compile this function to make it run fast.
 def loss_high(model, physics_high):
     ic_data, bc0_data, bc1_data, res_data = physics_high
     l_ic = IC_loss(model, ic_data)
     l_bc = BC_loss(model, bc0_data, bc1_data)
     l_res = PDE_loss(model, res_data)
-    l1, l2, l3 = 20, 1, 10   
-    l_tot = l1*l_ic + l2*l_bc + l3*l_res 
+    l_tot = W_IC*l_ic + W_BC*l_bc + W_RES*l_res 
     return l_tot
 
 # initial condition loss term
@@ -249,13 +250,25 @@ def loss(model, data_low, physics_high):
     l_tot = l_high + l_low + l3*nonlin_weight + l4*lf_weight
     return l_tot
 
+EVAL_BATCH_SIZE = 512 #number of points evaluated at once, to limit memory usage
+
+# Mean of a loss term over a whole dataset, computed chunk by chunk
+def chunked_mean(loss_fn, model, *datasets):
+    n = datasets[0][0].shape[0]
+    total = 0.0
+    for i in range(0, n, EVAL_BATCH_SIZE):
+        chunks = [tuple(a[i:i+EVAL_BATCH_SIZE] for a in data) for data in datasets]
+        total += loss_fn(model, *chunks) * chunks[0][0].shape[0]
+    return total / n
+
 #total loss, without the regularization terms (for evaluation purposes)
-@eqx.filter_jit  # compile this function to make it run fast.
 def loss_eval(model, data_low, physics_high):
-    l_low = loss_low(model, data_low)
-    l_high = loss_high(model, physics_high)
-    l_tot = l_high + l_low 
-    return l_tot
+    ic_data, bc0_data, bc1_data, res_data = physics_high
+    l_low = chunked_mean(loss_low, model, data_low)
+    l_high = (W_IC*chunked_mean(IC_loss, model, ic_data)
+              + W_BC*chunked_mean(BC_loss, model, bc0_data, bc1_data)
+              + W_RES*chunked_mean(PDE_loss, model, res_data))
+    return l_high + l_low
 
 #regularization on model's weights
 @eqx.filter_jit  # compile this function to make it run fast.
@@ -363,8 +376,8 @@ def evaluate(model: DeepONet, data_low: list, physics_high: list):
     """This function evaluates the model on the test dataset,
     computing the average loss and any arbitrary metrics.
     """
-    # Note that all the JAX operations happen inside `loss`
-    # 'loss' has JIT wrappers, so this is fast.
+    # Note that all the JAX operations happen inside `loss_eval`
+    # its loss terms have JIT wrappers, so this is fast.
     avg_loss = loss_eval(model, data_low, physics_high)
     return avg_loss
        
@@ -562,8 +575,8 @@ train_flag = "--train" in sys.argv
 
 EPOCHS = 100 if quick_mode else 10_000   #number of training steps
 LEARNING_RATE = 1e-3    #learning rate
-batch_size_high = 512   #batch size for the low fidelity dataset
-batch_size_low = 4096   #batch size for the high fidelity dataset
+batch_size_high = 32 if quick_mode else 512    #batch size for the high fidelity dataset
+batch_size_low = 512 if quick_mode else 4096   #batch size for the low fidelity dataset
 PRINT_EVERY = 20 if quick_mode else 500  #frequency for printing training performance
 
 Train = train_flag or quick_mode
@@ -614,8 +627,10 @@ ttest = np.linspace(t0, t1, n_t)
 tt, xx = np.meshgrid(ttest, xtest, indexing='ij')
 ytest = np.hstack([xx.reshape(-1,1), tt.reshape(-1,1)])
 
-#MFON prediction
-vpred = jax.vmap(model, in_axes=(None, None, 0))(utest_low, utest_high, ytest)
+#MFON prediction, computed chunk by chunk to limit memory usage
+predict = jax.vmap(model, in_axes=(None, None, 0))
+vpred = jnp.concatenate([predict(utest_low, utest_high, ytest[i:i+EVAL_BATCH_SIZE])
+                         for i in range(0, ytest.shape[0], EVAL_BATCH_SIZE)])
 vpred = vpred.reshape([n_t, n_x])
 
 #relative l2 error

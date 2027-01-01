@@ -49,13 +49,8 @@ if __name__ == "__main__":
     dx = lx/nx
     x  = np.linspace(0, lx, nx+1)
     
-    # Reynolds number: in quick mode use 2 Re values, otherwise all 4
-    # (or automatically match whatever training snapshots exist in data/)
-    available_re = [rek for rek in [2.5e3, 5.0e3, 7.5e3, 10.0e3] if os.path.isfile(f'./data/ufom-re-{int(int(rek))}-Train.npy')]
-    if quick_mode:
-        re_train = [rek for rek in [5.0e3] if rek in available_re] or available_re
-    else:
-        re_train = available_re if available_re else [2.5e3, 5.0e3, 7.5e3, 10.0e3]
+    # Reynolds number: in quick mode use 1 Re value, otherwise all 4
+    re_train = [5.0e3] if quick_mode else [2.5e3, 5.0e3, 7.5e3, 10.0e3]
     re_test = 15.0e3
 
     xic = 0.5

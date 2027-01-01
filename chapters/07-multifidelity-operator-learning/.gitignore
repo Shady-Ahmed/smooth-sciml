@@ -18,6 +18,7 @@ venv/
 data/
 outputs/
 burgers-data/
+models/
 
 # Generated plot images and PDFs
 plots/
